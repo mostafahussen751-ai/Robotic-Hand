@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#090d18">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="RoboHand">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <title>Robotic Hand | Control Center</title>
+  <link rel="stylesheet" href="style.css">
+  <script>
+    (() => {
+      let ready = false;
+      let diagnosisStarted = false;
+      const show = (title, detail, scriptFailure = false) => {
+        const apply = () => {
+          const box = document.getElementById("diagnosticBanner");
+          const heading = document.getElementById("diagnosticTitle");
+          const text = document.getElementById("diagnosticMessage");
+          if (box && heading && text) {
+            heading.textContent = title;
+            text.textContent = detail;
+            box.hidden = false;
+            box.classList.add("diagnostic-error");
+          }
+          if (scriptFailure) {
+            const cameraMetric = document.getElementById("metricCamera");
+            const cameraCaption = document.getElementById("cameraMetricCaption");
+            const cameraStatus = document.getElementById("cameraStatus");
+            if (cameraMetric) cameraMetric.textContent = "NO SCRIPT";
+            if (cameraCaption) cameraCaption.textContent = "Dashboard JavaScript did not start";
+            if (cameraStatus) cameraStatus.textContent = `${title}: ${detail}`;
+          }
+        };
+        if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", apply, { once: true });
+        else apply();
+      };
+
+      window.showDashboardDiagnostic = show;
+      window.markDashboardReady = () => {
+        ready = true;
+        const box = document.getElementById("diagnosticBanner");
+        if (box) box.hidden = true;
+      };
+      window.clearDashboardDiagnostic = () => {
+        const box = document.getElementById("diagnosticBanner");
+        if (box) {
+          box.hidden = true;
+          box.classList.remove("diagnostic-error");
+        }
+      };
+      const startupAssets = ["./app.js", "./hand-tracking.js", "./hand-classifier.js", "./lib/vision_bundle.mjs"];
+      async function diagnoseStartup() {
+        if (ready || diagnosisStarted) return;
+        diagnosisStarted = true;
+        const results = await Promise.all(startupAssets.map(async (path) => {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 3500);
+          try {
+            const response = await fetch(path, { cache: "no-store", signal: controller.signal });
+            const type = response.headers.get("content-type") || "no Content-Type";
+            const isJavaScript = /javascript|ecmascript/i.test(type);
+            const valid = response.ok && isJavaScript && !response.redirected;
+            try { await response.body?.cancel(); } catch (_) {}
+            return { path, valid, detail: `${path} → HTTP ${response.status}, ${type}${response.redirected ? ", redirected" : ""}` };
+          } catch (error) {
+            return { path, valid: false, detail: `${path} → ${error.name === "AbortError" ? "request timed out" : (error.message || error)}` };
+          } finally {
+            clearTimeout(timeout);
+          }
+        }));
+        if (ready) return;
+        const failures = results.filter((result) => !result.valid);
+        if (failures.length) {
+          show("Dashboard module asset failed", `${failures.map((result) => result.detail).join(" · ")}. Upload the complete LittleFS data folder.`, true);
+          return;
+        }
+        try {
+          const importModule = new Function("url", "return import(url)");
+          await importModule(new URL("./app.js", document.baseURI).href);
+          if (!ready) show("Dashboard did not finish starting", "The app.js module loaded but did not report that the dashboard was ready. Reload the page and check the first startup message.", true);
+        } catch (error) {
+          const reason = `${error?.name || "Error"}: ${error?.message || error}`;
+          show("Safari could not start the module graph", `${reason}. The dashboard files are present; this is the browser's module import error.`, true);
+        }
+      }
+      window.showDashboardScriptFailure = () => {
+        void diagnoseStartup();
+      };
+
+      window.addEventListener("error", (event) => {
+        if (!ready && event.target instanceof HTMLScriptElement) window.showDashboardScriptFailure(event);
+      }, true);
+      window.addEventListener("unhandledrejection", (event) => {
+        if (!ready) show("Dashboard startup failed", String(event.reason?.message || event.reason || "Unknown startup error"), true);
+      });
+      document.addEventListener("DOMContentLoaded", () => {
+        const ua = navigator.userAgent || "";
+        const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        const fullBrowser = /Safari\//.test(ua) || /CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+        const likelyCaptiveSheet = ios && !navigator.standalone && (!fullBrowser || /CaptiveNetworkSupport/i.test(ua));
+        const iosNotice = document.getElementById("iosNotice");
+        if (iosNotice && likelyCaptiveSheet) iosNotice.hidden = false;
+        setTimeout(() => {
+          if (!ready) void diagnoseStartup();
+        }, 15000);
+      }, { once: true });
+    })();
+  </script>
+  <script type="module" src="app.js" onerror="window.showDashboardScriptFailure(event)"></script>
+</head>
+<body>
+  <main class="simple-dashboard" id="overview">
+    <header class="topbar">
+      <a class="brand" href="#overview" aria-label="Robotic Hand dashboard">
+        <span class="brand-mark" aria-hidden="true">RH</span>
+        <span><strong>Robotic Hand</strong><small>LOCAL DASHBOARD</small></span>
+      </a>
+      <span class="network-pill"><i class="live-dot"></i> ESP32-S3</span>
+    </header>
+
+    <div class="diagnostic-banner" id="diagnosticBanner" role="status" aria-live="polite">
+      <strong id="diagnosticTitle">Loading dashboard scripts…</strong>
+      <span id="diagnosticMessage">Checking app.js and the local hand-tracking files.</span>
+    </div>
+    <div class="browser-notice" id="iosNotice" hidden>
+      If camera or tracking fails, open <b>http://192.168.4.1</b> in Safari.
+    </div>
+
+    <section class="welcome">
+      <h1>Hand Tracking</h1>
+      <p>Live camera and finger status.</p>
+    </section>
+
+    <section class="status-grid" aria-label="System status">
+      <article class="status-card">
+        <span>CAMERA</span>
+        <strong id="metricCamera">CONNECTING</strong>
+        <small id="cameraMetricCaption">ESP32-CAM · 192.168.4.2</small>
+      </article>
+      <article class="status-card">
+        <span>HAND</span>
+        <strong id="metricHand">—</strong>
+        <small id="handMetricCaption">Waiting for tracking</small>
+      </article>
+      <article class="status-card">
+        <span>TRACKING</span>
+        <strong id="metricEngine">STANDBY</strong>
+        <small>Runs on this phone</small>
+      </article>
+    </section>
+
+    <section class="panel camera-panel" id="camera-panel" aria-labelledby="cameraTitle">
+      <div class="panel-header">
+        <h2 id="cameraTitle">Live Camera</h2>
+        <span class="connection-state" id="cameraConnectionState"><i class="live-dot"></i> CHECKING</span>
+      </div>
+      <div class="camera-stage">
+        <img id="camera" alt="Live image from ESP32-CAM">
+        <canvas id="landmarkCanvas" aria-label="Hand landmark overlay"></canvas>
+        <div class="camera-overlay"><span class="rec-dot"></span> ESP32-CAM</div>
+        <div class="camera-placeholder" id="cameraPlaceholder">
+          <div class="camera-placeholder-icon">◉</div>
+          <strong>Connecting to camera</strong>
+          <span>Waiting for the first image…</span>
+        </div>
+      </div>
+      <div class="camera-footer">
+        <p id="cameraStatus">Connecting to ESP32-CAM…</p>
+        <button class="text-button" id="reconnectButton" type="button">↻ Reconnect</button>
+      </div>
+    </section>
+
+    <section class="panel tracking-panel" id="tracking-panel" aria-labelledby="trackingTitle">
+      <div class="panel-header">
+        <h2 id="trackingTitle">Hand Results</h2>
+        <span class="tiny-chip" id="trackingChip">IDLE</span>
+      </div>
+      <div class="hand-status-box">
+        <span class="hand-status-icon" aria-hidden="true">✋</span>
+        <strong id="handStatus">Waiting for hand…</strong>
+      </div>
+      <div class="finger-list" aria-label="Finger states">
+        <div class="finger-card"><span>Thumb</span><strong id="finger0">—</strong></div>
+        <div class="finger-card"><span>Index</span><strong id="finger1">—</strong></div>
+        <div class="finger-card"><span>Middle</span><strong id="finger2">—</strong></div>
+        <div class="finger-card"><span>Ring</span><strong id="finger3">—</strong></div>
+        <div class="finger-card"><span>Pinky</span><strong id="finger4">—</strong></div>
+      </div>
+      <div class="processing-controls">
+        <label for="processingMode">Processing</label>
+        <select id="processingMode">
+          <option value="light">Low load</option>
+          <option value="balanced" selected>Balanced</option>
+          <option value="detail">More detail</option>
+        </select>
+        <p id="processingHint" aria-live="polite">Balanced · 256 × 192 · about 6 checks/second.</p>
+      </div>
+      <div class="tracking-actions">
+        <button id="startButton" class="button-primary" type="button">Start tracking</button>
+        <button id="stopButton" class="button-secondary" type="button" disabled>Stop</button>
+      </div>
+      <p id="systemStatus" class="system-message">Ready when the camera is online.</p>
+      <p class="fps-value" id="trackingFps">0 FPS</p>
+    </section>
+
+    <footer class="footer">RoboHand · ESP32-S3 local network</footer>
+    <canvas id="processingCanvas" hidden></canvas>
+  </main>
+</body>
+</html>
